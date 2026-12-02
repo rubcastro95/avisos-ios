@@ -1,0 +1,28 @@
+name: Mantener monitor activo
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 8 1 * *"
+
+permissions:
+  contents: write
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v5
+
+      - name: Registrar actividad mensual
+        run: |
+          date -u +"%Y-%m-%d %H:%M UTC" > keepalive.txt
+
+          git config user.name "Avisos iOS Bot"
+          git config user.email "actions@github.com"
+
+          git add keepalive.txt
+          git commit -m "Keepalive mensual"
+          git push
