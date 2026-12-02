@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       simular_fallo:
-        description: "Forzar un fallo para probar el aviso por Telegram"
+        description: "Forzar un fallo para probar el aviso por Telegram y correo"
         type: boolean
         default: false
   schedule:
@@ -12,6 +12,7 @@ on:
 
 permissions:
   contents: write
+  issues: write
 
 concurrency:
   group: avisos-ios
@@ -29,7 +30,7 @@ jobs:
       - name: Simular fallo (solo prueba manual)
         if: ${{ inputs.simular_fallo }}
         run: |
-          echo "Fallo simulado para probar el aviso por Telegram."
+          echo "Fallo simulado para probar los avisos."
           exit 1
 
       - name: Comprobar ultima version publica de iOS
@@ -47,6 +48,7 @@ jobs:
 
           APPLE_URL = "https://gdmf.apple.com/v2/pmv"
           STATE_FILE = Path("ultima_version_ios.txt")
+          AVISO_DIR = Path(os.environ["RUNNER_TEMP"])
 
           APPLE_ROOT_CAS = [
               "https://www.apple.com/appleca/AppleIncRootCertificate.cer",
@@ -128,6 +130,7 @@ jobs:
           ahora = datetime.now(timezone.utc).strftime("%d/%m/%Y %H:%M UTC")
 
           if primera_ejecucion:
+              titulo = f"✅ Monitor de iOS activado (iOS {ultima_version})"
               mensaje = (
                   "✅ Monitor de iOS activado\n\n"
                   f"🍎 Version publica actual: iOS {ultima_version}\n"
@@ -137,6 +140,7 @@ jobs:
                   "una nueva version publica de iOS."
               )
           else:
+              titulo = f"🚨 Nueva version de iOS: {ultima_version}"
               mensaje = (
                   "🚨 NUEVA VERSION DE iOS\n\n"
                   f"🍎 Apple ha publicado iOS {ultima_version}\n"
@@ -170,6 +174,10 @@ jobs:
 
           print("Aviso enviado correctamente a Telegram.")
 
+          # Preparar el aviso por correo para el paso siguiente
+          (AVISO_DIR / "aviso_titulo.txt").write_text(titulo, encoding="utf-8")
+          (AVISO_DIR / "aviso_cuerpo.txt").write_text(mensaje, encoding="utf-8")
+
           STATE_FILE.write_text(ultima_version, encoding="utf-8")
 
       - name: Guardar nueva version detectada
@@ -189,11 +197,31 @@ jobs:
           git pull --rebase --autostash origin main
           git push
 
-      - name: Avisar de fallo por Telegram
+      - name: Enviar aviso por correo
+        if: success()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if [ ! -f "$RUNNER_TEMP/aviso_titulo.txt" ]; then
+            echo "No hay aviso que enviar por correo."
+            exit 0
+          fi
+
+          gh issue create \
+            --title "$(cat "$RUNNER_TEMP/aviso_titulo.txt")" \
+            --body-file "$RUNNER_TEMP/aviso_cuerpo.txt"
+
+          echo "Aviso enviado por correo."
+
+      - name: Avisar de fallo por correo y Telegram
         if: failure()
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           if [ -f fallo_activo.txt ]; then
@@ -204,13 +232,20 @@ jobs:
           AHORA=$(date -u +"%d/%m/%Y %H:%M UTC")
           MENSAJE=$(printf '⚠️ ERROR EN EL MONITOR DE iOS\n\nLa comprobacion ha fallado.\n🕐 %s\n\n🔗 Ver detalles:\n%s\n\nNo te volvere a avisar de este fallo hasta que se recupere.' "$AHORA" "$RUN_URL")
 
+          # Correo primero: sirve de respaldo si falla Telegram
+          gh issue create \
+            --title "⚠️ Error en el monitor de iOS" \
+            --body "$MENSAJE" \
+            && echo "Aviso de fallo enviado por correo." \
+            || echo "No se pudo enviar el aviso por correo."
+
           curl -sS -f -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
             --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
-            --data-urlencode "text=${MENSAJE}" > /dev/null
+            --data-urlencode "text=${MENSAJE}" > /dev/null \
+            && echo "Aviso de fallo enviado a Telegram." \
+            || echo "No se pudo enviar el aviso a Telegram."
 
-          echo "Aviso de fallo enviado a Telegram."
-
-          date -u +"%Y-%m-%d %H:%M UTC" > fallo_activo.txt
+          date -u +"%d/%m/%Y %H:%M UTC" > fallo_activo.txt
 
           git config user.name "Avisos iOS Bot"
           git config user.email "actions@github.com"
@@ -220,11 +255,13 @@ jobs:
           git pull --rebase --autostash origin main
           git push
 
-      - name: Avisar de recuperacion por Telegram
+      - name: Avisar de recuperacion por correo y Telegram
         if: success()
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: |
           if [ ! -f fallo_activo.txt ]; then
             echo "No habia ningun fallo activo."
@@ -235,11 +272,17 @@ jobs:
           AHORA=$(date -u +"%d/%m/%Y %H:%M UTC")
           MENSAJE=$(printf '✅ MONITOR DE iOS RECUPERADO\n\nVuelve a funcionar correctamente.\n🕐 Fallo detectado: %s\n🕐 Recuperado: %s' "$INICIO" "$AHORA")
 
+          gh issue create \
+            --title "✅ Monitor de iOS recuperado" \
+            --body "$MENSAJE" \
+            && echo "Aviso de recuperacion enviado por correo." \
+            || echo "No se pudo enviar el aviso por correo."
+
           curl -sS -f -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
             --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
-            --data-urlencode "text=${MENSAJE}" > /dev/null
-
-          echo "Aviso de recuperacion enviado a Telegram."
+            --data-urlencode "text=${MENSAJE}" > /dev/null \
+            && echo "Aviso de recuperacion enviado a Telegram." \
+            || echo "No se pudo enviar el aviso a Telegram."
 
           git config user.name "Avisos iOS Bot"
           git config user.email "actions@github.com"
