@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       simular_fallo:
-        description: "Forzar un fallo para probar el aviso por Telegram"
+        description: "Forzar un fallo para probar el aviso por Telegram y correo"
         type: boolean
         default: false
   schedule:
@@ -12,6 +12,7 @@ on:
 
 permissions:
   contents: write
+  issues: write
 
 concurrency:
   group: avisos-ios
@@ -29,7 +30,7 @@ jobs:
       - name: Simular fallo (solo prueba manual)
         if: ${{ inputs.simular_fallo }}
         run: |
-          echo "Fallo simulado para probar el aviso por Telegram."
+          echo "Fallo simulado para probar los avisos."
           exit 1
 
       - name: Registrar actividad mensual
@@ -44,18 +45,26 @@ jobs:
           git pull --rebase --autostash origin main
           git push
 
-      - name: Avisar de fallo por Telegram
+      - name: Avisar de fallo por correo y Telegram
         if: failure()
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           AHORA=$(date -u +"%d/%m/%Y %H:%M UTC")
           MENSAJE=$(printf '⚠️ ERROR EN EL KEEPALIVE\n\nEl mantenimiento mensual ha fallado.\nSi no se corrige, GitHub podria desactivar el monitor de iOS tras 60 dias sin actividad.\n🕐 %s\n\n🔗 Ver detalles:\n%s' "$AHORA" "$RUN_URL")
 
+          gh issue create \
+            --title "⚠️ Error en el keepalive" \
+            --body "$MENSAJE" \
+            && echo "Aviso de fallo enviado por correo." \
+            || echo "No se pudo enviar el aviso por correo."
+
           curl -sS -f -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
             --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
-            --data-urlencode "text=${MENSAJE}" > /dev/null
-
-          echo "Aviso de fallo enviado a Telegram."
+            --data-urlencode "text=${MENSAJE}" > /dev/null \
+            && echo "Aviso de fallo enviado a Telegram." \
+            || echo "No se pudo enviar el aviso a Telegram."
