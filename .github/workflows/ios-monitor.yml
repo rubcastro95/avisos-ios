@@ -123,9 +123,17 @@ jobs:
 
           primera_ejecucion = version_anterior is None
 
-          if not primera_ejecucion and version_anterior == ultima_version:
-              print("No hay una nueva version. No se envia aviso.")
-              raise SystemExit(0)
+                    if not primera_ejecucion:
+              if version_anterior == ultima_version:
+                  print("No hay una nueva version. No se envia aviso.")
+                  raise SystemExit(0)
+
+              if version_key((ultima_version, "")) < version_key((version_anterior, "")):
+                  print(
+                      f"Apple muestra iOS {ultima_version}, menor que la guardada "
+                      f"(iOS {version_anterior}). No se envia aviso."
+                  )
+                  raise SystemExit(0)
 
           ahora = datetime.now(timezone.utc).strftime("%d/%m/%Y %H:%M UTC")
 
