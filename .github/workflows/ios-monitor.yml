@@ -2,19 +2,35 @@ name: Avisos nuevas versiones iOS
 
 on:
   workflow_dispatch:
+    inputs:
+      simular_fallo:
+        description: "Forzar un fallo para probar el aviso por Telegram"
+        type: boolean
+        default: false
   schedule:
     - cron: "*/5 * * * *"
 
 permissions:
   contents: write
 
+concurrency:
+  group: avisos-ios
+  cancel-in-progress: false
+
 jobs:
   comprobar-ios:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     steps:
       - name: Descargar repositorio
         uses: actions/checkout@v5
+
+      - name: Simular fallo (solo prueba manual)
+        if: ${{ inputs.simular_fallo }}
+        run: |
+          echo "Fallo simulado para probar el aviso por Telegram."
+          exit 1
 
       - name: Comprobar ultima version publica de iOS
         shell: python
@@ -32,15 +48,12 @@ jobs:
           APPLE_URL = "https://gdmf.apple.com/v2/pmv"
           STATE_FILE = Path("ultima_version_ios.txt")
 
-          # Certificados raiz oficiales de Apple
-          # (se descargan desde www.apple.com, que usa una CA publica)
           APPLE_ROOT_CAS = [
               "https://www.apple.com/appleca/AppleIncRootCertificate.cer",
               "https://www.apple.com/certificateauthority/AppleRootCA-G2.cer",
               "https://www.apple.com/certificateauthority/AppleRootCA-G3.cer",
           ]
 
-          # Contexto SSL: CAs del sistema + CAs raiz de Apple
           ctx = ssl.create_default_context()
           cargados = 0
 
@@ -62,7 +75,6 @@ jobs:
                   "No se ha podido cargar ningun certificado raiz de Apple."
               )
 
-          # Obtener el catalogo oficial de Apple
           req = urllib.request.Request(
               APPLE_URL,
               headers={"User-Agent": "AvisosIOS/1.0"}
@@ -71,7 +83,6 @@ jobs:
           with urllib.request.urlopen(req, timeout=30, context=ctx) as response:
               data = json.load(response)
 
-          # Buscar versiones publicas de iOS
           versiones = []
 
           public_sets = data.get("PublicAssetSets", {})
@@ -90,7 +101,6 @@ jobs:
                   "en el catalogo de Apple."
               )
 
-          # Comparar correctamente numeros de version
           def version_key(item):
               version = item[0]
               return tuple(
@@ -135,7 +145,6 @@ jobs:
                   f"Version anterior detectada: iOS {version_anterior}"
               )
 
-          # Enviar Telegram
           token = os.environ["TELEGRAM_BOT_TOKEN"]
           chat_id = os.environ["TELEGRAM_CHAT_ID"]
 
@@ -177,4 +186,65 @@ jobs:
 
           git add ultima_version_ios.txt
           git commit -m "Actualizar version de iOS detectada"
+          git pull --rebase --autostash origin main
+          git push
+
+      - name: Avisar de fallo por Telegram
+        if: failure()
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ -f fallo_activo.txt ]; then
+            echo "Este fallo ya se notifico anteriormente. No se repite el aviso."
+            exit 0
+          fi
+
+          AHORA=$(date -u +"%d/%m/%Y %H:%M UTC")
+          MENSAJE=$(printf '⚠️ ERROR EN EL MONITOR DE iOS\n\nLa comprobacion ha fallado.\n🕐 %s\n\n🔗 Ver detalles:\n%s\n\nNo te volvere a avisar de este fallo hasta que se recupere.' "$AHORA" "$RUN_URL")
+
+          curl -sS -f -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+            --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
+            --data-urlencode "text=${MENSAJE}" > /dev/null
+
+          echo "Aviso de fallo enviado a Telegram."
+
+          date -u +"%Y-%m-%d %H:%M UTC" > fallo_activo.txt
+
+          git config user.name "Avisos iOS Bot"
+          git config user.email "actions@github.com"
+
+          git add fallo_activo.txt
+          git commit -m "Marcar fallo activo"
+          git pull --rebase --autostash origin main
+          git push
+
+      - name: Avisar de recuperacion por Telegram
+        if: success()
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          if [ ! -f fallo_activo.txt ]; then
+            echo "No habia ningun fallo activo."
+            exit 0
+          fi
+
+          INICIO=$(cat fallo_activo.txt)
+          AHORA=$(date -u +"%d/%m/%Y %H:%M UTC")
+          MENSAJE=$(printf '✅ MONITOR DE iOS RECUPERADO\n\nVuelve a funcionar correctamente.\n🕐 Fallo detectado: %s\n🕐 Recuperado: %s' "$INICIO" "$AHORA")
+
+          curl -sS -f -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+            --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
+            --data-urlencode "text=${MENSAJE}" > /dev/null
+
+          echo "Aviso de recuperacion enviado a Telegram."
+
+          git config user.name "Avisos iOS Bot"
+          git config user.email "actions@github.com"
+
+          git rm -q fallo_activo.txt
+          git commit -m "Fallo resuelto"
+          git pull --rebase --autostash origin main
           git push
