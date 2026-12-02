@@ -1,0 +1,152 @@
+name: Avisos nuevas versiones iOS
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "*/5 * * * *"
+
+permissions:
+  contents: write
+
+jobs:
+  comprobar-ios:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Comprobar ultima version publica de iOS
+        shell: python
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          import json
+          import os
+          import urllib.request
+          from pathlib import Path
+          from datetime import datetime, timezone
+
+          APPLE_URL = "https://gdmf.apple.com/v2/pmv"
+          STATE_FILE = Path("ultima_version_ios.txt")
+
+          # Obtener el catalogo oficial de Apple
+          req = urllib.request.Request(
+              APPLE_URL,
+              headers={"User-Agent": "AvisosIOS/1.0"}
+          )
+
+          with urllib.request.urlopen(req, timeout=30) as response:
+              data = json.load(response)
+
+          # Buscar versiones publicas de iOS
+          versiones = []
+
+          public_sets = data.get("PublicAssetSets", {})
+          ios_assets = public_sets.get("iOS", [])
+
+          for asset in ios_assets:
+              version = asset.get("ProductVersion")
+              build = asset.get("Build")
+
+              if version:
+                  versiones.append((version, build or "Desconocida"))
+
+          if not versiones:
+              raise RuntimeError(
+                  "No se ha encontrado ninguna version publica de iOS "
+                  "en el catalogo de Apple."
+              )
+
+          # Comparar correctamente numeros de version
+          def version_key(item):
+              version = item[0]
+              return tuple(
+                  int(x) if x.isdigit() else 0
+                  for x in version.split(".")
+              )
+
+          ultima_version, build = max(versiones, key=version_key)
+
+          print(f"Ultima version publica detectada: iOS {ultima_version}")
+          print(f"Build: {build}")
+
+          version_anterior = (
+              STATE_FILE.read_text(encoding="utf-8").strip()
+              if STATE_FILE.exists()
+              else None
+          )
+
+          # Primera ejecucion: guardar estado pero enviar tambien
+          # un mensaje para comprobar que todo funciona.
+          primera_ejecucion = version_anterior is None
+
+          if not primera_ejecucion and version_anterior == ultima_version:
+              print("No hay una nueva version. No se envia aviso.")
+              raise SystemExit(0)
+
+          ahora = datetime.now(timezone.utc).strftime("%d/%m/%Y %H:%M UTC")
+
+          if primera_ejecucion:
+              mensaje = (
+                  "✅ Monitor de iOS activado\n\n"
+                  f"🍎 Version publica actual: iOS {ultima_version}\n"
+                  f"🔧 Build: {build}\n"
+                  f"🕐 Comprobacion: {ahora}\n\n"
+                  "Te avisare automaticamente cuando Apple publique "
+                  "una nueva version publica de iOS."
+              )
+          else:
+              mensaje = (
+                  "🚨 NUEVA VERSION DE iOS\n\n"
+                  f"🍎 Apple ha publicado iOS {ultima_version}\n"
+                  f"🔧 Build: {build}\n"
+                  f"🕐 Detectada: {ahora}\n\n"
+                  f"Version anterior detectada: iOS {version_anterior}"
+              )
+
+          # Enviar Telegram
+          token = os.environ["TELEGRAM_BOT_TOKEN"]
+          chat_id = os.environ["TELEGRAM_CHAT_ID"]
+
+          telegram_url = (
+              f"https://api.telegram.org/bot{token}/sendMessage"
+          )
+
+          payload = json.dumps({
+              "chat_id": chat_id,
+              "text": mensaje
+          }).encode("utf-8")
+
+          request = urllib.request.Request(
+              telegram_url,
+              data=payload,
+              headers={"Content-Type": "application/json"},
+              method="POST"
+          )
+
+          with urllib.request.urlopen(request, timeout=30) as response:
+              telegram_result = json.load(response)
+
+          if not telegram_result.get("ok"):
+              raise RuntimeError("Telegram no ha confirmado el envio.")
+
+          print("Aviso enviado correctamente a Telegram.")
+
+          # Guardar la version detectada
+          STATE_FILE.write_text(ultima_version, encoding="utf-8")
+
+      - name: Guardar nueva version detectada
+        run: |
+          if git diff --quiet -- ultima_version_ios.txt; then
+            echo "No hay cambios que guardar."
+            exit 0
+          fi
+
+          git config user.name "Avisos iOS Bot"
+          git config user.email "actions@github.com"
+
+          git add ultima_version_ios.txt
+          git commit -m "Actualizar version de iOS detectada"
+          git push
