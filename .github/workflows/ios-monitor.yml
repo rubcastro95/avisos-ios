@@ -103,14 +103,13 @@ jobs:
                   "en el catalogo de Apple."
               )
 
-          def version_key(item):
-              version = item[0]
+          def vkey(version):
               return tuple(
                   int(x) if x.isdigit() else 0
-                  for x in version.split(".")
+                  for x in version.strip().split(".")
               )
 
-          ultima_version, build = max(versiones, key=version_key)
+          ultima_version, build = max(versiones, key=lambda v: vkey(v[0]))
 
           print(f"Ultima version publica detectada: iOS {ultima_version}")
           print(f"Build: {build}")
@@ -123,12 +122,12 @@ jobs:
 
           primera_ejecucion = version_anterior is None
 
-                    if not primera_ejecucion:
-              if version_anterior == ultima_version:
+          if not primera_ejecucion:
+              if vkey(ultima_version) == vkey(version_anterior):
                   print("No hay una nueva version. No se envia aviso.")
                   raise SystemExit(0)
 
-              if version_key((ultima_version, "")) < version_key((version_anterior, "")):
+              if vkey(ultima_version) < vkey(version_anterior):
                   print(
                       f"Apple muestra iOS {ultima_version}, menor que la guardada "
                       f"(iOS {version_anterior}). No se envia aviso."
@@ -182,7 +181,6 @@ jobs:
 
           print("Aviso enviado correctamente a Telegram.")
 
-          # Preparar el aviso por correo para el paso siguiente
           (AVISO_DIR / "aviso_titulo.txt").write_text(titulo, encoding="utf-8")
           (AVISO_DIR / "aviso_cuerpo.txt").write_text(mensaje, encoding="utf-8")
 
@@ -240,7 +238,6 @@ jobs:
           AHORA=$(date -u +"%d/%m/%Y %H:%M UTC")
           MENSAJE=$(printf '⚠️ ERROR EN EL MONITOR DE iOS\n\nLa comprobacion ha fallado.\n🕐 %s\n\n🔗 Ver detalles:\n%s\n\nNo te volvere a avisar de este fallo hasta que se recupere.' "$AHORA" "$RUN_URL")
 
-          # Correo primero: sirve de respaldo si falla Telegram
           gh issue create \
             --title "⚠️ Error en el monitor de iOS" \
             --body "$MENSAJE" \
