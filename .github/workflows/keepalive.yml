@@ -34,7 +34,7 @@ jobs:
 
       - name: Registrar actividad mensual
         run: |
-          date -u +"%Y-%m-%d %H:%M UTC" > keepalive.txt
+          date -u +"%d/%m/%Y %H:%M UTC" > keepalive.txt
 
           git config user.name "Avisos iOS Bot"
           git config user.email "actions@github.com"
