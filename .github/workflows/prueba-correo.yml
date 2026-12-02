@@ -1,0 +1,25 @@
+name: Prueba aviso por correo
+
+on:
+  workflow_dispatch:
+
+permissions:
+  issues: write
+
+jobs:
+  prueba:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Crear issue de prueba
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          AHORA=$(date -u +"%d/%m/%Y %H:%M UTC")
+
+          gh issue create \
+            --title "🧪 Prueba de aviso por correo" \
+            --body "Si recibes este mensaje en tu Gmail, el aviso por correo funciona. Prueba enviada: ${AHORA}"
+
+          echo "Issue de prueba creado."
